@@ -1,68 +1,114 @@
-package com.stockwise.controller;
+package controller;
 
-import com.stockwise.model.*;
-import com.stockwise.service.AlgorithmService;
-import com.stockwise.util.DataStore;
-import java.util.*;
+import model.Inventory;
+import model.Product;
+import view.MainView;
 
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * CONTROLLER: connects the View and the Model.
+ * It reads what the user typed from the view, validates the numbers,
+ * calls the model, then tells the view what to display.
+ */
 public class InventoryController {
-    private final DataStore store;
-    private final InventoryData data;
-    public InventoryController(DataStore store){this.store=store;this.data=store.load();}
-    private void persist(){store.save(data);}
-    public List<Product> getProducts(){
-        List<Product> list=new ArrayList<>();
-        for(String id:data.getDisplayOrder()){Product p=data.getProducts().get(id);if(p!=null)list.add(p);}
-        return list;
+    private final Inventory model;
+    private final MainView view;
+
+    public InventoryController(Inventory model, MainView view) {
+        this.model = model;
+        this.view = view;
+        attachListeners();
+        refreshAll();
     }
-    public Product getProduct(String id){return data.getProducts().get(id);}
-    public void addProduct(Product p){
-        if(data.getProducts().containsKey(p.getId())) throw new IllegalArgumentException("Product ID already exists.");
-        data.getProducts().put(p.getId(),p);data.getDisplayOrder().add(p.getId());persist();
+
+    private void attachListeners() {
+        view.onAdd(e -> guard(() -> {
+            model.addProduct(view.getIdInput(), view.getNameInput(),
+                    Double.parseDouble(view.getPriceInput()), Integer.parseInt(view.getQtyInput()));
+            view.clearProductForm();
+            refreshAll();
+            view.setStatus("Product added.");
+        }));
+
+        view.onUpdate(e -> guard(() -> {
+            model.updateStock(view.getIdInput(), Integer.parseInt(view.getQtyInput()));
+            refreshAll();
+            view.setStatus("Stock updated.");
+        }));
+
+        view.onDelete(e -> guard(() -> {
+            if (!view.confirm("Delete product " + view.getIdInput().trim().toUpperCase() + "?")) return;
+            model.deleteProduct(view.getIdInput());
+            view.clearProductForm();
+            refreshAll();
+            view.setStatus("Product deleted.");
+        }));
+
+        view.onSearch(e -> guard(() -> {
+            String q = view.getSearchInput();
+            if (q.trim().isEmpty()) { refreshAll(); return; }
+            Product byId = model.searchById(q);               // O(1) HashMap lookup first
+            List<Product> results = new ArrayList<>();
+            if (byId != null) results.add(byId);
+            else results = model.searchByName(q);              // otherwise linear name search
+            view.showProducts(results);
+            view.setStatus(results.size() + " match(es) found.");
+        }));
+
+        view.onShowAll(e -> guard(() -> { refreshAll(); view.setStatus("Showing all products."); }));
+
+        view.onAddRequest(e -> guard(() -> {
+            model.addStockRequest(view.getRequestIdInput(), Integer.parseInt(view.getRequestAmountInput()));
+            refreshAll();
+            view.setStatus("Request added to the queue.");
+        }));
+
+        view.onProcessRequest(e -> guard(() -> {
+            String result = model.processNextRequest();
+            refreshAll();
+            view.setStatus(result);
+        }));
+
+        view.onRecordSale(e -> guard(() -> {
+            model.recordSale(view.getSaleIdInput(), Integer.parseInt(view.getSaleUnitsInput()));
+            refreshAll();
+            view.setStatus("Sale recorded.");
+        }));
+
+        view.onLowStock(e -> guard(() -> {
+            List<Product> low = model.lowStockAlert(Integer.parseInt(view.getThresholdInput()));
+            view.showLowStock(low);
+            view.setStatus(low.isEmpty() ? "All products are above the threshold." : low.size() + " product(s) low on stock.");
+        }));
+
+        view.onPredict(e -> guard(() -> {
+            var predictions = model.predictRestock(
+                    Integer.parseInt(view.getLeadTimeInput()), Integer.parseInt(view.getCoverDaysInput()));
+            view.showPredictions(predictions);
+            view.setStatus(predictions.isEmpty() ? "No products need restocking in that time." : predictions.size() + " product(s) need restocking.");
+        }));
     }
-    public void updateProduct(Product p){
-        if(!data.getProducts().containsKey(p.getId())) throw new IllegalArgumentException("Product not found.");
-        data.getProducts().put(p.getId(),p);persist();
+
+    private void refreshAll() {
+        List<Product> all = model.getAllProducts();
+        int totalUnits = 0;
+        for (Product p : all) totalUnits += p.getQuantity();
+        int pending = model.getPendingRequests().size();
+        view.showProducts(all);
+        view.showPendingRequests(model.getPendingRequests());
+        view.showSummary(all.size(), totalUnits, pending);
     }
-    public void deleteProduct(String id){
-        if(!data.getProducts().containsKey(id)) throw new IllegalArgumentException("Product not found.");
-        data.getProducts().remove(id);data.getDisplayOrder().remove(id);persist();
+
+    /** Runs an action and turns bad input into a friendly error message. */
+    private void guard(Runnable action) {
+        try {
+            action.run();
+        } catch (NumberFormatException ex) {
+            view.showError("Please enter valid numbers in the numeric fields.");
+        } catch (IllegalArgumentException ex) {
+            view.showError(ex.getMessage());
+        }
     }
-    public List<Product> linearSearch(String q){return AlgorithmService.linearSearch(getProducts(),q);}
-    public Product binarySearch(String id){return AlgorithmService.binarySearchById(getProducts(),id);}
-    public List<Product> bubbleSort(){return AlgorithmService.bubbleSortByPrice(getProducts());}
-    public List<Product> selectionSort(){return AlgorithmService.selectionSortByQuantity(getProducts());}
-    public List<Product> mergeSort(){return AlgorithmService.mergeSortByUnitsSold(getProducts());}
-    public List<Product> lowStock(){return AlgorithmService.detectLowStock(getProducts());}
-    public List<SaleTransaction> getSales(){return new ArrayList<>(data.getSales());}
-    public Queue<RestockRequest> getRestockQueue(){return new ArrayDeque<>(data.getRestockQueue());}
-    public void recordSale(String id,int qty){
-        Product p=getProduct(id);
-        if(p==null)throw new IllegalArgumentException("Product ID not found.");
-        if(qty<=0)throw new IllegalArgumentException("Quantity must be greater than zero.");
-        if(qty>p.getQuantity())throw new IllegalArgumentException("Not enough stock available.");
-        p.setQuantity(p.getQuantity()-qty);p.addSold(qty);
-        data.getSales().addFirst(new SaleTransaction(id,p.getName(),qty,p.getUnitPrice()));
-        if(p.isLowStock()) enqueueRestock(id,Math.max(p.getMinimumStock()*2-p.getQuantity(),p.getMinimumStock()));
-        persist();
-    }
-    public void enqueueRestock(String id,int qty){
-        Product p=getProduct(id);if(p==null)throw new IllegalArgumentException("Product ID not found.");
-        if(qty<=0)throw new IllegalArgumentException("Restock quantity must be positive.");
-        boolean exists=data.getRestockQueue().stream().anyMatch(r->r.getProductId().equals(id));
-        if(!exists)data.getRestockQueue().offer(new RestockRequest(id,p.getName(),qty));
-        persist();
-    }
-    public RestockRequest processNextRestock(){
-        RestockRequest r=data.getRestockQueue().poll();
-        if(r==null)throw new IllegalArgumentException("There are no pending restock requests.");
-        Product p=getProduct(r.getProductId());
-        if(p!=null)p.setQuantity(p.getQuantity()+r.getRequestedQuantity());
-        persist();return r;
-    }
-    public Map<String,double[]> salesAnalysis(){return AlgorithmService.salesAnalysis(data.getSales());}
-    public double predictDemand(String id){return AlgorithmService.predictAverageSale(data.getSales(),id);}
-    public double totalStockValue(){return getProducts().stream().mapToDouble(Product::getStockValue).sum();}
-    public double totalRevenue(){return data.getSales().stream().mapToDouble(SaleTransaction::getRevenue).sum();}
-    public int totalUnitsSold(){return data.getSales().stream().mapToInt(SaleTransaction::getQuantity).sum();}
 }
